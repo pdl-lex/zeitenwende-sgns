@@ -41,12 +41,22 @@ Eingabe ist neben den Korpora die Liste der Zielwörter in
      Zahlen dominiert werden: Jahreszahlen (1800–2099) werden zu `<year>`, andere Zahlen (3, 3,5,
      1.000, 1.) zu `<num>`; Komposita wie „90er-Jahre“ bleiben erhalten (`keep_numbers=True` für
      eine Variante ohne Maskierung)
+   - Quellengruppen (`SOURCE_GROUPS` in [src/zeitenwende_sgns/config.py](src/zeitenwende_sgns/config.py))
+     werden zu einem Korpus zusammengeführt, beschränkt auf die Jahre, die alle ihre Quellen
+     vollständig abdecken. `news` umfasst die 21 Zeitungen mit allen Quartalen 2016–2025, damit
+     sich die Zusammensetzung des Korpus zwischen den Jahren nicht ändert (FAZ_DE, SZ_Hauptausgabe,
+     SZ_Stadt_HMG, Stuttgarter_Zeitung und Zeit fehlen). Ausgaben derselben Zeitung (z. B. SZ,
+     Stuttgarter Zeitung) werden nicht gegeneinander dedupliziert
+   - `--shuffle` mischt die Sätze jeder Zeitscheibe (bei großen Dateien über Zwischendateien von
+     je ca. 512 MB, damit der Speicherbedarf begrenzt bleibt). Für Quellengruppen ist das wichtig,
+     da sonst jeder Trainings-Worker nur einen zusammenhängenden Teil der Datei, also nur wenige
+     Quellen sieht
    - Output: `corpus_file`s für gensim (ein Satz pro Zeile) in
      `data/corpus/<source>/<period>/<label>.txt`, z. B. `2022.txt`, `2022-H1.txt`, `2022-Q1.txt`
 5. Training ([src/zeitenwende_sgns/train.py](src/zeitenwende_sgns/train.py))
    - Embeddings trainieren (SGNS mit gensim Word2Vec)
      1. Ein Modell je Quelle und Zeitscheibe
-     2. Ein Modell über alle Quellen je Zeitscheibe (Korpora vorher mit `split.combine` zusammenführen)
+     2. Ein Modell über eine Quellengruppe je Zeitscheibe (z. B. `news`, siehe 4.)
    - Hyperparameter nach Hamilton et al. (2016): 300 Dimensionen, Fenster 4, 5 Negative Samples,
      Mindestfrequenz 5
    - Abweichend davon Subsampling 1e-4 statt 1e-5 und 10 statt 5 Epochen: Mit Hamiltons Werten
@@ -83,19 +93,32 @@ Umgebung einrichten:
 uv sync
 ```
 
-Pipeline für eine Quelle in Reihenfolge ausführen (aus dem Projektverzeichnis):
+Pipeline für eine Quelle in Reihenfolge ausführen (aus dem Projektverzeichnis); Quelle und
+Periodisierung (`year`, `half`, `quarter`) werden jedem Schritt als Argumente übergeben:
 
 ```sh
-uv run python -m zeitenwende_sgns.collect_data.cpp_bt  # 1. Korpusaufbau (einmalig)
-uv run python -m zeitenwende_sgns.preprocess           # 2. Vorverarbeitung
-uv run python -m zeitenwende_sgns.split                # 4. Splitten in Zeitscheiben
-uv run python -m zeitenwende_sgns.train                # 5. Training
-uv run python -m zeitenwende_sgns.align                # 6. Procrustes-Alignment
+uv run python -m zeitenwende_sgns.collect_data.cpp_bt          # 1. Korpusaufbau (einmalig)
+uv run python -m zeitenwende_sgns.preprocess cpp_bt            # 2. Vorverarbeitung
+uv run python -m zeitenwende_sgns.split cpp_bt quarter         # 4. Splitten in Zeitscheiben
+uv run python -m zeitenwende_sgns.train cpp_bt quarter         # 5. Training
+uv run python -m zeitenwende_sgns.align cpp_bt quarter         # 6. Procrustes-Alignment
+uv run python -m zeitenwende_sgns.export_vsv cpp_bt quarter    # Bundle für VSV
 ```
 
-Quelle (`SOURCE`) und Periodisierung (`PERIOD`) sind im `__main__`-Block des jeweiligen Moduls
-festgelegt (derzeit `cpp_bt` und `quarter`) und müssen in allen Schritten übereinstimmen. Die
-Analysen (3. und 7.) laufen in den Notebooks in [notebooks/](notebooks/).
+Für eine Quellengruppe steht ihr Name an Stelle der Quelle, z. B. Jahresmodelle über alle
+Zeitungen (die Vorverarbeitung jeder Zeitung muss abgeschlossen sein):
+
+```sh
+uv run python -m zeitenwende_sgns.split news year --shuffle
+uv run python -m zeitenwende_sgns.train news year
+uv run python -m zeitenwende_sgns.align news year
+uv run python -m zeitenwende_sgns.export_vsv news year
+```
+
+Die Analysen (3. und 7.) laufen in den Notebooks in [notebooks/](notebooks/).
+
+Das JSON lässt sich in VSV unter „Datenquelle → Eigenes Bundle hochladen“ öffnen oder dauerhaft
+nach `backend/bundles/` legen.
 
 ## Betrieb ohne Internetzugang
 

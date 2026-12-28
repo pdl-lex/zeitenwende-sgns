@@ -1,15 +1,15 @@
+import math
+import random
 import shutil
 from collections.abc import Collection, Generator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Literal
 
 import polars as pl
 from tqdm import tqdm
 
-from zeitenwende_sgns.config import CORPUS_DIR, PREPROCESSED_DIR
-
-Period = Literal["year", "half", "quarter"]
+from zeitenwende_sgns.config import CORPUS_DIR, PREPROCESSED_DIR, SOURCE_GROUPS, Period
+from zeitenwende_sgns.util import source_period_parser
 
 DEFAULT_EXCLUDE_UPOS = frozenset({"PUNCT", "SYM", "SPACE"})
 
@@ -18,6 +18,8 @@ FUNCTION_WORD_UPOS = frozenset({"ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "S
 
 YEAR = r"^(1[89]|20)\d\d$"
 NUMBER = r"^\d+([.,]\d+)*\.?$"
+
+SHUFFLE_BUCKET_BYTES = 512 * 2**20
 
 
 @contextmanager
@@ -62,20 +64,24 @@ def mask_numbers(lemma: pl.Expr) -> pl.Expr:
 def shard_sentences(
     path: Path,
     period: Period,
+    years: range | None,
     exclude_upos: Collection[str],
     min_tokens: int,
     keep_numbers: bool,
 ) -> pl.DataFrame:
     """One row per sentence with its time slice label and its lemmas joined by
-    spaces, leaving out tokens with an excluded UPOS tag. Unless `keep_numbers` is
-    set, numbers are replaced by placeholders (see `mask_numbers`)."""
+    spaces, leaving out tokens with an excluded UPOS tag and documents outside
+    `years` (if given). Unless `keep_numbers` is set, numbers are replaced by
+    placeholders (see `mask_numbers`)."""
     token = pl.element()
     lemma = token.filter(
         ~token.struct.field("upos").is_in(list(exclude_upos))
     ).struct.field("lemma")
+    documents = pl.read_parquet(path, columns=["date", "text_preprocessed"])
+    if years is not None:
+        documents = documents.filter(pl.col("date").dt.year().is_in(list(years)))
     return (
-        pl.read_parquet(path, columns=["date", "text_preprocessed"])
-        .drop_nulls("text_preprocessed")
+        documents.drop_nulls("text_preprocessed")
         .select(
             period_label(period).alias("label"),
             pl.col("text_preprocessed").alias("sentence"),
@@ -89,54 +95,91 @@ def shard_sentences(
     )
 
 
+def shuffle_lines(path: Path, seed: int = 1) -> None:
+    """Shuffle the lines of `path` in place. Files larger than
+    `SHUFFLE_BUCKET_BYTES` are dealt at random into temporary buckets of about that
+    size first, which are shuffled one at a time, so memory use stays bounded."""
+    rng = random.Random(f"{seed}-{path.name}")
+    n_buckets = max(1, math.ceil(path.stat().st_size / SHUFFLE_BUCKET_BYTES))
+    bucket_paths = [path.with_name(f"{path.name}.{i}") for i in range(n_buckets)]
+    with ExitStack() as stack, open(path, "rb") as lines:
+        buckets = [stack.enter_context(open(p, "wb")) for p in bucket_paths]
+        for line in lines:
+            buckets[rng.randrange(n_buckets)].write(line)
+    with open(path, "wb") as out:
+        for bucket_path in bucket_paths:
+            bucket = bucket_path.read_bytes().splitlines(keepends=True)
+            rng.shuffle(bucket)
+            out.writelines(bucket)
+            bucket_path.unlink()
+
+
 def split(
-    input_dir: Path,
+    input_dirs: Path | Collection[Path],
     output_dir: Path,
     period: Period = "year",
+    years: range | None = None,
+    shuffle: bool = False,
     exclude_upos: Collection[str] = DEFAULT_EXCLUDE_UPOS,
     min_tokens: int = 2,
     keep_numbers: bool = False,
 ) -> dict[str, Path]:
-    """Split the preprocessed shards in `input_dir` into time slices and write one
-    gensim `corpus_file` per slice to `output_dir` (one sentence of lemmas per
-    line). Numbers are masked unless `keep_numbers` is set. An existing `output_dir`
-    is replaced. Returns the files by label."""
-    with replace_dir(output_dir) as tmp_dir, ExitStack() as stack:
-        files = {}
-        for path in tqdm(sorted(input_dir.glob("*.parquet")), unit="shard"):
-            sentences = shard_sentences(
-                path, period, exclude_upos, min_tokens, keep_numbers
-            )
-            for (label,), group in sentences.partition_by(
-                "label", as_dict=True, maintain_order=True
-            ).items():
-                if label not in files:
-                    files[label] = stack.enter_context(
-                        open(tmp_dir / f"{label}.txt", "w", encoding="utf-8")
-                    )
-                files[label].write("\n".join(group["sentence"]) + "\n")
+    """Split the preprocessed shards in `input_dirs` (one directory per source) into
+    time slices and write one gensim `corpus_file` per slice to `output_dir` (one
+    sentence of lemmas per line). Several sources are combined into one corpus.
+    Only documents from `years` are kept if given. Sentences are in shard order
+    unless `shuffle` is set, which matters for a corpus of several sources, since
+    each training worker reads one contiguous part of the file. Numbers are masked
+    unless `keep_numbers` is set. An existing `output_dir` is replaced. Returns the
+    files by label."""
+    if isinstance(input_dirs, Path):
+        input_dirs = [input_dirs]
+    paths = [path for d in input_dirs for path in sorted(d.glob("*.parquet"))]
+    with replace_dir(output_dir) as tmp_dir:
+        with ExitStack() as stack:
+            files = {}
+            for path in tqdm(paths, unit="shard"):
+                sentences = shard_sentences(
+                    path, period, years, exclude_upos, min_tokens, keep_numbers
+                )
+                for (label,), group in sentences.partition_by(
+                    "label", as_dict=True, maintain_order=True
+                ).items():
+                    if label not in files:
+                        files[label] = stack.enter_context(
+                            open(tmp_dir / f"{label}.txt", "w", encoding="utf-8")
+                        )
+                    files[label].write("\n".join(group["sentence"]) + "\n")
+        if shuffle:
+            for label in tqdm(sorted(files), unit="file", desc="Shuffling"):
+                shuffle_lines(tmp_dir / f"{label}.txt")
 
     return {label: output_dir / f"{label}.txt" for label in sorted(files)}
 
 
-def combine(corpus_dirs: Collection[Path], output_dir: Path) -> dict[str, Path]:
-    """Concatenate the corpus files of several sources (e.g. the `split` output of
-    each source for the same period) per label, for a model over all sources"""
-    labels = sorted({path.stem for d in corpus_dirs for path in d.glob("*.txt")})
-    with replace_dir(output_dir) as tmp_dir:
-        for label in labels:
-            with open(tmp_dir / f"{label}.txt", "wb") as out:
-                for corpus_dir in corpus_dirs:
-                    path = corpus_dir / f"{label}.txt"
-                    if path.exists():
-                        with open(path, "rb") as f:
-                            shutil.copyfileobj(f, out)
-
-    return {label: output_dir / f"{label}.txt" for label in labels}
-
-
 if __name__ == "__main__":
-    SOURCE = "cpp_bt"
-    PERIOD = "quarter"
+    parser = source_period_parser(
+        "Split the preprocessed data of a source or source group into time slices"
+    )
+    parser.add_argument(
+        "--shuffle", action="store_true", help="shuffle the sentences of each slice"
+    )
+    args = parser.parse_args()
 
-    split(PREPROCESSED_DIR / SOURCE, CORPUS_DIR / SOURCE / PERIOD, period=PERIOD)
+    if args.source in SOURCE_GROUPS:
+        group = SOURCE_GROUPS[args.source]
+        input_dirs = [PREPROCESSED_DIR / source for source in group.sources]
+        years = group.years
+    else:
+        input_dirs, years = [PREPROCESSED_DIR / args.source], None
+    missing = [str(d) for d in input_dirs if not d.is_dir()]
+    if missing:
+        parser.error(f"No preprocessed data in {', '.join(missing)}")
+
+    split(
+        input_dirs,
+        CORPUS_DIR / args.source / args.period,
+        period=args.period,
+        years=years,
+        shuffle=args.shuffle,
+    )
