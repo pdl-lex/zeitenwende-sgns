@@ -6,6 +6,7 @@ from tqdm import tqdm
 
 from zeitenwende_sgns.config import ALIGNED_DIR, MODELS_DIR
 from zeitenwende_sgns.split import replace_dir
+from zeitenwende_sgns.util import source_period_parser
 
 
 def normalize(wv: KeyedVectors) -> KeyedVectors:
@@ -47,7 +48,8 @@ def align_slices(models_dir: Path, output_dir: Path) -> dict[str, Path]:
 
 
 if __name__ == "__main__":
-    SOURCE = "cpp_bt"
-    PERIOD = "quarter"
+    args = source_period_parser("Align the models of all time slices").parse_args()
 
-    align_slices(MODELS_DIR / SOURCE / PERIOD, ALIGNED_DIR / SOURCE / PERIOD)
+    align_slices(
+        MODELS_DIR / args.source / args.period, ALIGNED_DIR / args.source / args.period
+    )

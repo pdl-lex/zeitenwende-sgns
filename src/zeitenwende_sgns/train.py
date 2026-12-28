@@ -8,6 +8,7 @@ from gensim.models import KeyedVectors, Word2Vec
 from tqdm import tqdm
 
 from zeitenwende_sgns.config import CORPUS_DIR, MODELS_DIR
+from zeitenwende_sgns.util import source_period_parser
 
 GENSIM_DOT_MESSAGE = [
     "Exception ignored in: ",
@@ -106,7 +107,8 @@ def train_slices(corpus_dir: Path, output_dir: Path, **params) -> dict[str, Path
 
 
 if __name__ == "__main__":
-    SOURCE = "cpp_bt"
-    PERIOD = "quarter"
+    args = source_period_parser("Train one model per time slice").parse_args()
 
-    train_slices(CORPUS_DIR / SOURCE / PERIOD, MODELS_DIR / SOURCE / PERIOD)
+    train_slices(
+        CORPUS_DIR / args.source / args.period, MODELS_DIR / args.source / args.period
+    )
