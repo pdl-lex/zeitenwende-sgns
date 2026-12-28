@@ -115,6 +115,14 @@ uv run python -m zeitenwende_sgns.align news year
 uv run python -m zeitenwende_sgns.export_vsv news year
 ```
 
+Ohne vorverarbeitete Daten lassen sich die Korpusdateien einer feineren Periodisierung
+zusammenführen, z. B. die Quartale aller Zeitungen zu Jahren (gleiches Ergebnis wie ein direktes
+Splitten in Jahre; fehlende Quartale einzelner Zeitungen werden gemeldet):
+
+```sh
+uv run python -m zeitenwende_sgns.split news year --from-period quarter --shuffle
+```
+
 Die Analysen (3. und 7.) laufen in den Notebooks in [notebooks/](notebooks/).
 
 Das JSON lässt sich in VSV unter „Datenquelle → Eigenes Bundle hochladen“ öffnen oder dauerhaft
