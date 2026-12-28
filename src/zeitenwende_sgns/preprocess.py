@@ -1,8 +1,9 @@
+import argparse
 import os
 import re
 from collections import ChainMap
 from functools import cache
-from multiprocessing import Pool
+from multiprocessing import get_context
 
 import polars as pl
 import spacy
@@ -18,6 +19,10 @@ TOKEN = pl.Struct(
 ANNOTATION = pl.List(pl.List(TOKEN))
 
 MAX_CHUNK_CHARS = 100_000
+
+# spaCy holds a whole batch in memory, so keep it small: up to
+# BATCH_SIZE * MAX_CHUNK_CHARS characters at once
+BATCH_SIZE = 4
 
 CHUNK_BOUNDARIES = [
     re.compile(r"\n\s*\n"),
@@ -124,7 +129,7 @@ def annotate_texts(texts):
     """Annotate texts in bulk, splitting long texts into chunks and joining their
     sentences afterwards."""
     chunks = [(i, chunk) for i, text in enumerate(texts) for chunk in split_text(text)]
-    docs = nlp.pipe(chunk for _, chunk in chunks)
+    docs = nlp.pipe((chunk for _, chunk in chunks), batch_size=BATCH_SIZE)
     annotations = [[] for _ in texts]
     for (i, _), doc in zip(chunks, docs):
         annotations[i].extend(to_records(doc))
@@ -198,7 +203,8 @@ def preprocess(
 
     with (
         tqdm(total=n_docs, initial=done, unit="doc", smoothing=0.05) as bar,
-        Pool(
+        # spawn instead of fork: forked workers deadlock in polars on Linux
+        get_context("spawn").Pool(
             workers or os.cpu_count(),
             initializer=init_worker,
             initargs=(overrides_path,),
@@ -213,6 +219,8 @@ def preprocess(
 
 
 if __name__ == "__main__":
-    SOURCE = "cpp_bt"
+    parser = argparse.ArgumentParser(description="Preprocess the raw data of a source")
+    parser.add_argument("source", help="e.g. cpp_bt")
+    source = parser.parse_args().source
 
-    preprocess(RAW_DIR / SOURCE / f"{SOURCE}.parquet", PREPROCESSED_DIR / SOURCE)
+    preprocess(RAW_DIR / source / f"{source}.parquet", PREPROCESSED_DIR / source)
