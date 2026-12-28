@@ -68,7 +68,12 @@ Eingabe ist neben den Korpora die Liste der Zielwörter in
    - Nächste Nachbarn je Zeitscheibe ([src/zeitenwende_sgns/neighbors.py](src/zeitenwende_sgns/neighbors.py))
    - Diachrone Ähnlichkeitsmatrizen nach Kiyama et al. (2025): Kosinus-Ähnlichkeit der Vektoren
      eines Wortes zwischen allen Paaren von Zeitscheiben
-   - Visualisierung ([src/zeitenwende_sgns](src/zeitenwende_sgns))
+   - Visualisierung mit VSV ([pdl-lt-vsv](https://github.com/pdl-lex/pdl-lt-vsv)):
+     [src/zeitenwende_sgns/export_vsv.py](src/zeitenwende_sgns/export_vsv.py) schreibt die
+     alignierten Modelle einer Quelle als Bundle (JSON nach `docs/SCHEMA.md` von VSV) nach
+     `data/vsv/<source>_<period>.json`: die relevantesten Zielwörter (Standard 50, `--targets`)
+     mit Vektoren, 3D-Projektion (PCA) und je Zeitscheibe den `k` nächsten Nachbarn (Standard
+     100). Zäsur ist das erste Quartal (Halbjahr, Jahr) 2022
 
 ## Ausführung
 
